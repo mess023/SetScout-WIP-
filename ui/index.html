@@ -33,9 +33,16 @@
   abbr { text-decoration: underline dotted var(--text-3); text-underline-offset: 3px; }
 
   /* ---- header ---- */
-  header { display: flex; align-items: center; justify-content: space-between; padding: 0 20px; border-bottom: 1px solid transparent; border-image: linear-gradient(90deg, var(--accent), var(--accent-2) 55%, var(--border) 95%) 1; background: var(--surface); }
+  header { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 0 20px; background: var(--surface); }
+  /* neon header line: cyan→magenta gradient that slowly drifts (border-image cannot animate, a pseudo-element can) */
+  header::after { content: ''; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: linear-gradient(90deg, var(--accent), var(--accent-2) 30%, var(--border) 55%, var(--accent-2) 75%, var(--accent)); background-size: 300% 100%; animation: neon-drift 14s linear infinite; box-shadow: 0 0 10px var(--glow); }
+  @keyframes neon-drift { to { background-position: -300% 0; } }
+  /* scanlines: 1 px dark line every 3 px at 6 % — a CRT hint, far below what moves text out of WCAG AA */
+  body::after { content: ''; position: fixed; inset: 0; z-index: 1000; pointer-events: none; background: repeating-linear-gradient(0deg, rgba(0,0,0,.06) 0 1px, transparent 1px 3px); }
   .logo { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -0.01em; font-size: 15px; }
-  .logo .dot { width: 18px; height: 18px; border-radius: 50%; background: radial-gradient(circle at center, var(--bg) 0 3px, var(--accent) 4px); box-shadow: 0 0 14px var(--glow); }
+  .logo .dot { width: 18px; height: 18px; border-radius: 50%; background: radial-gradient(circle at center, var(--bg) 0 3px, var(--accent) 4px); box-shadow: 0 0 14px var(--glow); animation: breathe 3.2s ease-in-out infinite; }
+  @keyframes breathe { 50% { box-shadow: 0 0 24px var(--accent), 0 0 4px var(--accent); } }
+  @media (prefers-reduced-motion: reduce) { header::after, .logo .dot, .dot.bezig, .btn.primary { animation: none !important; } }
   .logo span { color: var(--text-3); font-weight: 400; margin-left: 4px; }
   .hdr-right { display: flex; align-items: center; gap: 12px; }
   .health { display: flex; gap: 10px; font-size: 12px; color: var(--text-2); }
@@ -56,6 +63,8 @@
 
   /* ---- browser ---- */
   .pathbar { display: flex; gap: 6px; padding: 0 12px 10px; }
+  .pathbar.urlbar { padding: 0 16px 10px; }
+  .pathbar.urlbar input { font-family: var(--font); font-size: 12.5px; }
   .pathbar input { flex: 1; min-width: 0; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px; font-family: var(--mono); font-size: 12px; outline: none; }
   .pathbar input:focus { border-color: var(--accent); }
   .ibtn { width: 32px; height: 32px; border-radius: 8px; background: var(--surface-2); border: 1px solid var(--border); display: grid; place-items: center; color: var(--text-2); flex: none; }
@@ -101,7 +110,9 @@
   .ctl-line input:focus { border-color: var(--accent); }
   .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; padding: 8px 14px; border-radius: 8px; font-weight: 550; font-size: 13px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); transition: background .15s, border-color .15s; }
   .btn:hover { background: var(--surface-3); border-color: var(--border-strong); }
-  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 16px -4px var(--glow); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); box-shadow: 0 0 16px -4px var(--glow); animation: breathe-btn 3.2s ease-in-out infinite; }
+  @keyframes breathe-btn { 50% { box-shadow: 0 0 26px -2px var(--accent); } }
+  .btn.primary:disabled { animation: none; }
   .btn.primary:hover { background: #67e8f9; border-color: #67e8f9; }
   .btn.stop { background: var(--red-soft); border-color: var(--red); color: var(--red); }
   .btn.stop:hover { background: rgba(248,113,113,0.25); }
@@ -307,6 +318,10 @@
         <span>Wachtrij <span id="queue-count" style="font-weight:400;text-transform:none;letter-spacing:0"></span></span>
         <button class="btn sm" id="queue-fold" title="Alleen de actieve set tonen / alles tonen" hidden>▾</button>
       </div>
+      <div class="pathbar urlbar">
+        <input id="url" spellcheck="false" placeholder="Of plak een link naar een set (YouTube, SoundCloud, Mixcloud…) en druk Enter" title="De server downloadt de audio met yt-dlp (downloadprogramma voor video- en audiosites) naar de downloadmap en scant hem daarna als een gewoon bestand">
+        <button class="ibtn" id="url-add" title="Link toevoegen aan de wachtrij">+</button>
+      </div>
       <div class="queue-body">
         <div class="qrows" id="sets"></div>
         <div class="controls">
@@ -399,6 +414,7 @@ $('toast').onclick = () => { $('toast').className = 'toast'; };
 fetch('/api/health').then(r => r.json()).then(h => {
   $('health').innerHTML =
     `<span class="pill ${h.ffmpeg && h.ffprobe ? 'ok' : 'bad'}" title="ffmpeg knipt de audiofragmenten; zonder ffmpeg kan er niet gescand worden">ffmpeg ${h.ffmpeg && h.ffprobe ? 'gevonden' : 'ontbreekt'}</span>` +
+    (h.ytdlp ? '' : `<span class="pill warn" title="yt-dlp (downloadprogramma) staat niet op de server: links naar YouTube/SoundCloud kunnen niet gedownload worden, bestanden scannen werkt wel">yt-dlp ontbreekt</span>`) +
     `<button class="pill" id="chain-pill" title="Herkenningsketen — klik om te wijzigen">keten…</button>`;
   $('chain-pill').onclick = () => setView('settings');
   loadMethods();
@@ -434,12 +450,21 @@ $('path').addEventListener('keydown', (e) => { if (e.key === 'Enter') browse(e.t
 $('drives').onclick = () => browse('drives');
 
 // ------------------------------------------------------------------ queue
-function addSet(path, name) {
+function addSet(path, name, url = null) {
   if (state.sets.some(s => s.path === path)) return toast('Staat al in de wachtrij');
-  state.sets.push({ id: uid(), path, name, status: 'wachtrij', pct: 0, tracks: [], log: [], duration: null });
+  state.sets.push({ id: uid(), path, name, url, status: 'wachtrij', pct: 0, tracks: [], log: [], duration: null });
   if (!state.activeId) state.activeId = state.sets[state.sets.length - 1].id;
   save(); renderAll(); browse(browsePath);
 }
+// A pasted link: path = the URL until the server has downloaded it; the title from yt-dlp replaces the name.
+function addUrl() {
+  const v = $('url').value.trim(); if (!v) return;
+  if (!/^https?:\/\/\S+$/i.test(v)) return toast('Dat is geen geldige link — hij begint met http:// of https://', true);
+  let name = v; try { const u = new URL(v); name = u.hostname.replace(/^www\./, '') + u.pathname.replace(/\/$/, ''); } catch {}
+  addSet(v, name, v); $('url').value = '';
+}
+$('url-add').onclick = addUrl;
+$('url').addEventListener('keydown', (e) => { if (e.key === 'Enter') addUrl(); });
 function removeSet(id) {
   const s = state.sets.find(s => s.id === id);
   if (!s || s.status === 'bezig') return;
@@ -469,7 +494,7 @@ function renderQueue() {
     const i = state.sets.indexOf(s);
     const pct = s.status === 'bezig' ? s.pct : s.status === 'wachtrij' ? 0 : 100;
     const cnt = s.status === 'wachtrij' ? '' : s.status === 'bezig' ? `${s.pct}<small>%</small>` : `${s.tracks.length}<small> tr</small>`;
-    return `<div class="qrow ${s.id === state.activeId ? 'active' : ''}" data-id="${s.id}" title="${esc(s.path)} — ${STATUS_LABEL[s.status]}">
+    return `<div class="qrow ${s.id === state.activeId ? 'active' : ''}" data-id="${s.id}" title="${esc(s.url ? `Link: ${s.url}${s.file ? `\nBestand: ${s.file}` : ''}` : s.path)} — ${STATUS_LABEL[s.status]}">
       <span class="num">${i + 1}</span>
       <i class="dot ${s.status}"></i>
       <span class="title">${esc(s.name)}</span>
@@ -506,8 +531,13 @@ function runNext() {
   s.status = 'bezig'; s.pct = 0; s.log = []; s.tracks = []; s.error = null; state.activeId = s.id;
   scanStartedAt = Date.now(); highlight = null;
   save(); renderAll();
-  const url = `/api/scan?file=${encodeURIComponent(s.path)}&step=${state.step}&segment=${state.segment}`;
+  const url = `/api/scan?${s.url ? 'url' : 'file'}=${encodeURIComponent(s.path)}&step=${state.step}&segment=${state.segment}`;
   es = new EventSource(url);
+  es.addEventListener('download', (e) => {
+    const d = JSON.parse(e.data);
+    s.pct = d.pct; if (d.title) s.name = d.title; if (d.file) s.file = d.file;
+    renderQueue(); const m = $('scanmeta'); if (m) m.innerHTML = liveMeta(s);
+  });
   es.addEventListener('start', (e) => { const d = JSON.parse(e.data); s.duration = d.duration; s.total = d.total; s.step = d.step; s.segment = d.segment; renderResult(); });
   es.addEventListener('segment', (e) => {
     const d = JSON.parse(e.data);
@@ -576,6 +606,7 @@ function liveMeta(s) {
   const last = s.log.filter(l => l.timestamp).at(-1), pos = last ? posOf(last) : 0;
   const elapsed = scanStartedAt ? (Date.now() - scanStartedAt) / 1000 : 0;
   const eta = elapsed && s.pct > 2 ? elapsed / s.pct * (100 - s.pct) : null;
+  if (s.url && !s.duration) return `<span title="${esc(s.url)}">Downloaden met yt-dlp…</span><span class="status bezig">Downloaden ${s.pct}%</span>`;
   return `<span><b>${fmt(pos)}</b> / ${s.duration ? fmt(s.duration) : '…'}</span><span>·</span><span><b>${found}</b> ${found === 1 ? 'wissel' : 'wissels'}</span><span>·</span><span title="Schatting op basis van de tijd tot nu toe">${eta != null ? `nog ±${fmtMin(eta)}` : 'nog …'}</span><span class="status bezig">Bezig ${s.pct}%</span>`;
 }
 function appendLog(s, d) {
@@ -602,7 +633,7 @@ const ICO_FOLDER = '<svg class="ico" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1
 const ICO_LIST = '<svg class="ico" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>';
 const ICO_PLAY = '<svg class="ico" viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z"/></svg>';
 function emptyState(stage) {
-  const steps = [['Kies een map', 'links in Bestanden', ICO_FOLDER], ['Zet sets in de wachtrij', 'klik op een bestand', ICO_LIST], ['Scannen', 'resultaat verschijnt hier', ICO_PLAY]];
+  const steps = [['Kies een map', 'links in Bestanden', ICO_FOLDER], ['Zet sets in de wachtrij', 'klik op een bestand of plak een link', ICO_LIST], ['Scannen', 'resultaat verschijnt hier', ICO_PLAY]];
   return `<div class="placeholder"><div class="steps">${steps.map(([t, sub, ic], i) => `${i ? '<span class="arrow">→</span>' : ''}<div class="step ${i < stage ? 'done' : i === stage ? 'on' : ''}"><span class="ic">${ic}</span><b>${t}</b><span>${sub}</span></div>`).join('')}</div></div>`;
 }
 
@@ -841,7 +872,8 @@ function renderSettings() {
     <a href="#sec-chain">Keten <b class="${!on.length || notReady === on.length ? 'red' : notReady ? 'amber' : 'ok'}">${on.length - notReady}/${on.length}</b></a>
     <a href="#sec-enrich">Verrijking <b>${cfg.methods.filter(m => m.group === 'enrich' && m.values.enabled).length}</b></a>
     <a href="#sec-collectie">Collectie <b class="${c.roots.length ? '' : 'amber'}">${plural(c.roots.length, 'map', 'mappen')}</b></a>
-    <a href="#sec-export">Export <b>${ex.target === 'server' ? 'server' : 'browser'}</b></a>`;
+    <a href="#sec-export">Export <b>${ex.target === 'server' ? 'server' : 'browser'}</b></a>
+    <a href="#sec-download">Downloads</a>`;
   let html = '';
   for (const [g, title, tip] of GROUPS) {
     const list = cfg.methods.filter(m => g === 'chain' ? inChain(m) : m.group === g);
@@ -874,6 +906,13 @@ function renderSettings() {
       </div>
       ${!window.isSecureContext && ex.target !== 'server' ? '<div class="warn">Deze pagina is niet via HTTPS/localhost geopend: de browser-dialoog werkt niet, exports gaan naar Downloads. Kies "Op de server" om op de NAS op te slaan.</div>' : ''}
     </div>`;
+  html += `<h2 id="sec-download"><abbr title="Audio van een geplakte link (YouTube, SoundCloud…) wordt met yt-dlp hier opgeslagen vóór het scannen. Het bestand blijft staan: opnieuw scannen hoeft dan niet opnieuw te downloaden en je vindt het terug in de bestandsbrowser.">Downloads</abbr></h2>
+    <div class="box">
+      <div class="row">
+        <span class="sfield"><abbr title="Leeg = standaardmap. Moet binnen de toegestane mappen liggen en schrijfbaar zijn voor de server (in Docker: een gemounte map die gebruiker 568 mag schrijven).">Map</abbr><input class="wide" id="download-dir" spellcheck="false" placeholder="${esc(cfg.downloadDefault)}" value="${esc(cfg.download.dir)}" style="width:320px;text-align:left"></span>
+        <button class="btn sm" id="download-here" title="Gebruik de map die links in de bestandsbrowser open staat">Huidige map</button>
+      </div>
+    </div>`;
   // full re-render replaces the inputs → put focus back where the user is now (e.g. after Tab)
   const a = document.activeElement, fKey = a?.dataset?.key, fCard = a?.closest?.('.mcard')?.dataset.id, fGrip = a?.classList?.contains('grip'), fId = a?.id;
   el.innerHTML = html;
@@ -898,6 +937,7 @@ sb.addEventListener('change', (e) => {
   }
   if (t.id === 'threads') return saveSettings({ collection: { threads: t.value } }, false);
   if (t.id === 'export-dir') return saveSettings({ export: { dir: t.value.trim() } });
+  if (t.id === 'download-dir') return saveSettings({ download: { dir: t.value.trim() } });
 });
 sb.addEventListener('click', (e) => {
   const t = e.target, id = cardId(e);
@@ -914,6 +954,10 @@ sb.addEventListener('click', (e) => {
   if (t.id === 'export-here') {
     if (!browsePath) return toast('Open links eerst een map in de bestandsbrowser', true);
     return saveSettings({ export: { dir: browsePath, target: 'server' } });
+  }
+  if (t.id === 'download-here') {
+    if (!browsePath) return toast('Open links eerst een map in de bestandsbrowser', true);
+    return saveSettings({ download: { dir: browsePath } });
   }
   if (t.id === 'index-start') return startIndex();
   if (t.id === 'index-stop') return fetch('/api/index/stop');

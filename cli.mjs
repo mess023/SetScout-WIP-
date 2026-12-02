@@ -109,7 +109,7 @@ let file;
 if (isURL) {
   console.log(`\n📥 Downloading...`);
   console.log(`   ${input}\n`);
-  file = downloadURL(input, process.cwd());
+  ({ file } = await downloadURL(input, process.cwd()));
   console.log(`✅ ${basename(file)} (${fileSize(file)})\n`);
 } else {
   file = input;

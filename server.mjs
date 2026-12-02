@@ -18,6 +18,8 @@
  *   GET /api/health                     ffmpeg/ffprobe availability + start dir
  *   GET /api/browse?path=<dir>          list subdirs + audio files (no path → start dir, "drives" → drive list)
  *   GET /api/scan?file=&step=&segment=  Server-Sent Events stream of scan progress, ends with `done`
+ *   GET /api/scan?url=&step=&segment=   same, but first downloads the audio with yt-dlp (`download` events) into the
+ *                                       download dir (settings → SETSCOUT_DOWNLOAD_DIR → export dir); file is kept
  *   GET /api/methods                    methods + status + settings (secrets blanked)
  *   POST /api/settings                  merge settings, returns /api/methods
  *   GET /api/index                      SSE: (re)build the collection index; /api/index/stop aborts
@@ -25,16 +27,16 @@
  */
 
 import { createServer } from 'http';
-import { readdirSync, statSync, existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync } from 'fs';
+import { readdirSync, statSync, existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync, accessSync, constants } from 'fs';
 import { join, dirname, resolve, extname, basename, delimiter, sep } from 'path';
 import { timingSafeEqual } from 'crypto';
 import { fileURLToPath } from 'url';
 import { spawnSync } from 'child_process';
 import { scan } from './lib/scanner.mjs';
 import { toRanges } from './lib/format.mjs';
-import { hasCommand } from './lib/audio.mjs';
+import { hasCommand, downloadURL } from './lib/audio.mjs';
 import { effectiveSettings, describe, createPipeline, buildIndex, byId, AUDIO_EXT } from './lib/methods.mjs';
-import { loadSettings, saveSettings, EXPORT_DIR } from './lib/settings.mjs';
+import { loadSettings, saveSettings, EXPORT_DIR, DOWNLOAD_DIR } from './lib/settings.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 const UI_DIR = join(ROOT, 'ui');
@@ -102,29 +104,52 @@ function browse(dirPath) {
 let scanning = false;
 let currentAbort = null;
 
+const SSE_HEADERS = { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' };
+
+/** Download dir from settings, else SETSCOUT_DOWNLOAD_DIR, else the export dir. Throws when it is not writable. */
+function downloadDir() {
+  const dir = effectiveSettings().download.dir || DOWNLOAD_DIR;
+  try { mkdirSync(dir, { recursive: true }); accessSync(dir, constants.W_OK); }
+  catch { throw new Error(`Downloadmap niet schrijfbaar: ${dir} — kies een andere map onder Instellingen → Downloads.`); }
+  return dir;
+}
+
 async function handleScan(req, res, params) {
-  const file = params.get('file');
+  let file = params.get('file');
+  const url = params.get('url');
   const step = Math.max(10, parseInt(params.get('step') || '30', 10) || 30);
   const segment = Math.min(Math.max(5, parseInt(params.get('segment') || '18', 10) || 18), step);
-  if (!file || !existsSync(file) || !statSync(file).isFile()) return json(res, 400, { error: `Bestand niet gevonden: ${file}` });
-  if (!inRoots(file)) return json(res, 403, { error: 'Bestand ligt buiten de toegestane mappen.' });
-  if (scanning) return json(res, 409, { error: 'Er loopt al een scan.' });
-  let send = () => {};
+  // Refusals go out as SSE `error` events (status 200): EventSource cannot read a JSON error body,
+  // and the UI shows them in the set's error panel.
+  res.writeHead(200, SSE_HEADERS);
+  const send = sse(res);
+  const refuse = (message) => { send('error', { message }); res.end(); };
+  let dir;
+  if (url) {
+    if (!/^https?:\/\/\S+$/i.test(url)) return refuse(`Ongeldige link: ${url}`);
+    if (!hasCommand('yt-dlp')) return refuse('yt-dlp niet gevonden op de server — nodig om links (YouTube, SoundCloud…) te downloaden.');
+    try { dir = downloadDir(); } catch (err) { return refuse(err.message); }
+  } else {
+    if (!file || !existsSync(file) || !statSync(file).isFile()) return refuse(`Bestand niet gevonden: ${file}`);
+    if (!inRoots(file)) return refuse('Bestand ligt buiten de toegestane mappen.');
+  }
+  if (scanning) return refuse('Er loopt al een scan.');
   const pipeline = createPipeline(effectiveSettings(), (message) => send('note', { message }));
-  if (!pipeline.active.length && !pipeline.refs.length) return json(res, 400, { error: 'Geen actieve herkenningsmethode die klaar is — zie Instellingen.' });
+  if (!pipeline.active.length && !pipeline.refs.length) return refuse('Geen actieve herkenningsmethode die klaar is — zie Instellingen.');
 
   scanning = true;
-  res.writeHead(200, {
-    'Content-Type': 'text/event-stream',
-    'Cache-Control': 'no-cache',
-    Connection: 'keep-alive',
-  });
-  send = sse(res);
   const ac = new AbortController();
   currentAbort = ac;
   req.on('close', () => ac.abort());
 
   try {
+    if (url) {
+      send('note', { message: `Downloaden met yt-dlp: ${url}` });
+      const dl = await downloadURL(url, dir, { signal: ac.signal, onProgress: (p) => send('download', p) });
+      file = dl.file;
+      send('download', { pct: 100, title: dl.title, file });
+      send('note', { message: `Opgeslagen als ${file}` });
+    }
     const result = await scan(file, {
       step, segment, tmpDir: TMP_DIR, signal: ac.signal,
       recognize: pipeline.recognize, pause: pipeline.pause,
@@ -143,7 +168,9 @@ async function handleScan(req, res, params) {
       tracks: toRanges(result.segments, segment, step),
     });
   } catch (err) {
-    send('error', { message: err.message });
+    // a download aborted via Stop is a stopped scan without tracks, not an error
+    if (ac.signal.aborted) send('done', { reference: [], aborted: true, duration: null, segmentsScanned: 0, tracks: [] });
+    else send('error', { message: err.message });
   } finally {
     scanning = false;
     currentAbort = null;
@@ -165,8 +192,14 @@ function readBody(req, limit = 5 << 20) {
 
 const methodsPayload = () => {
   const s = effectiveSettings();
-  return { methods: describe(s), collection: s.collection, export: s.export, roots: ROOTS, exportDefault: EXPORT_DIR };
+  return { methods: describe(s), collection: s.collection, export: s.export, download: s.download, roots: ROOTS, exportDefault: EXPORT_DIR, downloadDefault: DOWNLOAD_DIR };
 };
+
+/** A user-chosen directory: '' = default, otherwise absolute and inside the roots. */
+function checkedDir(dir) {
+  if (dir && !inRoots(dir)) throw new Error(`Map ligt buiten de toegestane mappen: ${dir}`);
+  return dir ? resolve(dir) : '';
+}
 
 /** Merge a partial settings update. Secret fields: '' keeps the stored value, null clears it. */
 function updateSettings(patch) {
@@ -197,19 +230,17 @@ function updateSettings(patch) {
   if (patch.export) {
     const e = { ...(cur.export || {}) };
     if (patch.export.target) e.target = patch.export.target === 'server' ? 'server' : 'browser';
-    if ('dir' in patch.export) {
-      if (patch.export.dir && !inRoots(patch.export.dir)) throw new Error('Exportmap ligt buiten de toegestane mappen.');
-      e.dir = patch.export.dir ? resolve(patch.export.dir) : '';
-    }
+    if ('dir' in patch.export) e.dir = checkedDir(patch.export.dir);
     cur.export = e;
   }
+  if (patch.download && 'dir' in patch.download) cur.download = { ...(cur.download || {}), dir: checkedDir(patch.download.dir) };
   saveSettings(cur);
 }
 
 let indexAbort = null;
 async function handleIndex(req, res) {
   // errors go out as SSE events too: EventSource can't read a JSON error body
-  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
+  res.writeHead(200, SSE_HEADERS);
   const send = sse(res);
   const s = effectiveSettings();
   const refuse = indexAbort ? 'Er loopt al een indexering.' : !s.collection.roots.length ? 'Kies eerst minstens één muziekmap.' : null;
@@ -252,7 +283,7 @@ const server = createServer(async (req, res) => {
   }
   try {
     if (url.pathname === '/api/health') {
-      return json(res, 200, { ffmpeg: hasCommand('ffmpeg'), ffprobe: hasCommand('ffprobe'), startDir: ROOTS.length ? '' : process.cwd() });
+      return json(res, 200, { ffmpeg: hasCommand('ffmpeg'), ffprobe: hasCommand('ffprobe'), ytdlp: hasCommand('yt-dlp'), startDir: ROOTS.length ? '' : process.cwd() });
     }
     if (url.pathname === '/api/browse') {
       try { return json(res, 200, browse(url.searchParams.get('path') ?? process.cwd())); }

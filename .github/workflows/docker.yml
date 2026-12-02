@@ -16,7 +16,19 @@ permissions:
   packages: write
 
 jobs:
+  # npm test on Linux: the yt-dlp mock (a shell script on PATH) only runs here, not on a Windows dev box
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 26
+      - run: npm ci
+      - run: npm test
+
   image:
+    needs: test
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
