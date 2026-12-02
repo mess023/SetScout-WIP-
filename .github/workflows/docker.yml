@@ -24,6 +24,7 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 26
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg   # methods.test cuts/pitches real audio
       - run: npm ci
       - run: npm test
 
