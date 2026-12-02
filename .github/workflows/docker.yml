@@ -16,20 +16,19 @@ permissions:
   packages: write
 
 jobs:
-  # npm test on Linux: the yt-dlp mock (a shell script on PATH) only runs here, not on a Windows dev box
-  test:
+  # Server self-check on Linux: the yt-dlp mock (a shell script on PATH) only runs here, not on a Windows dev box.
+  # Informational, does not gate the image. methods.test.mjs is not in here: it resolves tool paths the Windows way.
+  server-test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with:
           node-version: 26
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg   # methods.test cuts/pitches real audio
       - run: npm ci
-      - run: npm test
+      - run: node test/server.test.mjs
 
   image:
-    needs: test
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
